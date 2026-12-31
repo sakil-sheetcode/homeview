@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101214">
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<title>HomeView</title>
+<style>
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#101214;color:#eee;font:16px system-ui}
+main{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+img{width:100%;height:100%;object-fit:contain;grid-area:1/1}
+#quality{position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;font:inherit;font-size:14px;padding:10px;border-radius:8px;border:1px solid #555;background:#1b1f23d9;color:#eee}
+#listen{position:absolute;left:12px;bottom:12px;flex:none;height:46px;padding:0 14px;background:#1b1f23d9}
+#listen[aria-pressed=true]{background:#e8eaed;color:#101214;font-weight:600}
+#zoom{position:absolute;right:12px;bottom:12px;display:flex;gap:8px;align-items:center}
+#zoom button{flex:none;min-width:46px;height:46px;padding:0 8px;font-size:18px;background:#1b1f23d9}
+#status{grid-area:1/1;padding:20px;text-align:center}
+[hidden]{display:none!important}
+nav{display:flex;gap:8px;padding:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+button{flex:1;font:inherit;font-size:14px;padding:12px 4px;border-radius:8px;border:1px solid #555;background:#1b1f23;color:#eee}
+</style>
+<main><img alt="Live camera" draggable="false" hidden><div id="status" role="status">Connecting…</div>
+<select id="quality" aria-label="Video quality"><option value="data">Data saver</option><option value="standard" selected>Standard</option><option value="full">Full HD</option></select>
+<button id="listen" aria-pressed="false">Listen</button>
+<div id="zoom"><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomReset" aria-label="Reset zoom">1×</button><button id="zoomIn" aria-label="Zoom in">+</button></div></main>
+<nav><button id="toggle">Stop</button><button id="save">Save photo</button><button id="events">Motion</button><button id="logout">Sign out</button></nav>
+<script>
+const img = document.querySelector('img'), status = document.querySelector('#status');
+const toggle = document.querySelector('#toggle');
+const quality = document.querySelector('#quality');
+try { quality.value = localStorage.getItem('quality') || 'standard'; } catch {}
+if (!quality.value) quality.value = 'standard';
+quality.onchange = () => { try { localStorage.setItem('quality', quality.value); } catch {} };
+let ws, url, retry, wanted = true;
+
+function show(text) { status.textContent = text; status.hidden = false; img.hidden = true; }
+
+function stop() {
+  clearTimeout(retry);
+  const old = ws;
+  ws = null;
+  if (old) old.close();
+}
+
+function start() {
+  stop();
+  if (!wanted || document.hidden) return;
+  show('Connecting…');
+  const socket = ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/stream?quality=' + quality.value);
+  socket.binaryType = 'blob';
+  let problem = '';
+  socket.onmessage = event => {
+    if (socket !== ws) return;
+    if (typeof event.data === 'string') { problem = JSON.parse(event.data).error; return; }
+    const next = URL.createObjectURL(event.data), previous = url;
+    img.onload = img.onerror = () => {
+      if (previous) URL.revokeObjectURL(previous);
+      if (socket !== ws) return;
+      img.hidden = false;
+      status.hidden = true;
+      if (socket.readyState === WebSocket.OPEN) socket.send(quality.value);
+    };
+    url = next;
+    img.src = next;
+  };
+  socket.onclose = async () => {
+    if (socket !== ws) return;
+    ws = null;
+    show(problem || 'Connection lost. Retrying…');
+    retry = setTimeout(start, 4000);
+    try { if ((await fetch('/')).url.endsWith('/login')) location.replace('/login'); } catch {}
+  };
+}
+
+// Zoom happens on the phone: x and y are the picture's offset from the centre.
+const view = document.querySelector('main'), MAX_ZOOM = 6;
+let zoom = 1, x = 0, y = 0, lastTap = null, moved = false;
+const fingers = new Map();
+
+function setZoom(next, px = 0, py = 0) {
+  next = Math.min(MAX_ZOOM, Math.max(1, next));
+  x = px - (px - x) * next / zoom;  // keep the point under the fingers still
+  y = py - (py - y) * next / zoom;
+  zoom = next;
+  draw();
+}
+function draw() {
+  const w = view.clientWidth, h = view.clientHeight;
+  const fit = Math.min(w / (img.naturalWidth || 16), h / (img.naturalHeight || 9));
+  const maxX = Math.max(0, ((img.naturalWidth || 16) * fit * zoom - w) / 2);
+  const maxY = Math.max(0, ((img.naturalHeight || 9) * fit * zoom - h) / 2);
+  x = Math.min(maxX, Math.max(-maxX, x));
+  y = Math.min(maxY, Math.max(-maxY, y));
+  img.style.transform = `translate(${x}px,${y}px) scale(${zoom})`;
+  document.querySelector('#zoomReset').textContent = `${+zoom.toFixed(1)}×`;
+}
+function gesture() {
+  const box = view.getBoundingClientRect(), p = [...fingers.values()];
+  const cx = p.reduce((n, f) => n + f.x, 0) / p.length - box.left - box.width / 2;
+  const cy = p.reduce((n, f) => n + f.y, 0) / p.length - box.top - box.height / 2;
+  return {cx, cy, gap: p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0};
+}
+view.onpointerdown = event => {
+  if (event.target.closest('button, select')) return;
+  view.setPointerCapture(event.pointerId);
+  if (!fingers.size) moved = false;
+  fingers.set(event.pointerId, {x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY});
+  if (fingers.size > 1) moved = true;
+};
+view.onpointermove = event => {
+  const finger = fingers.get(event.pointerId);
+  if (!finger) return;
+  const before = gesture();
+  finger.x = event.clientX; finger.y = event.clientY;
+  if (Math.hypot(finger.x - finger.startX, finger.y - finger.startY) > 10) moved = true;
+  const after = gesture();
+  x += after.cx - before.cx;
+  y += after.cy - before.cy;
+  setZoom(before.gap && after.gap ? zoom * after.gap / before.gap : zoom, after.cx, after.cy);
+};
+view.onpointerup = view.onpointercancel = event => {
+  if (!fingers.has(event.pointerId)) return;
+  const {cx, cy} = gesture();
+  fingers.delete(event.pointerId);
+  if (event.type !== 'pointerup' || moved) { lastTap = null; return; }
+  if (lastTap && event.timeStamp - lastTap.time < 350 && Math.hypot(cx - lastTap.cx, cy - lastTap.cy) < 40) {
+    setZoom(zoom > 1 ? 1 : 2.5, cx, cy);
+    lastTap = null;
+  } else lastTap = {time: event.timeStamp, cx, cy};
+};
+view.addEventListener('wheel', event => {
+  event.preventDefault();
+  const box = view.getBoundingClientRect();
+  setZoom(zoom * Math.exp(-event.deltaY / 400), event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2);
+}, {passive: false});
+document.querySelector('#zoomIn').onclick = () => setZoom(zoom * 1.5);
+document.querySelector('#zoomOut').onclick = () => setZoom(zoom / 1.5);
+document.querySelector('#zoomReset').onclick = () => setZoom(1);
+addEventListener('resize', draw);
+
+// Sound is always off until Listen is tapped, and stops when the page is hidden.
+const listen = document.querySelector('#listen');
+let sound = null;
+
+function stopSound(label = 'Listen') {
+  const old = sound;
+  sound = null;
+  listen.textContent = label;
+  listen.setAttribute('aria-pressed', 'false');
+  if (!old) return;
+  old.socket.close();
+  if (old.decoder.state !== 'closed') old.decoder.close();
+  old.context.close();
+}
+listen.onclick = () => {
+  if (sound) return stopSound();
+  if (!window.AudioDecoder) return stopSound('Browser too old');
+  const context = new AudioContext({sampleRate: 48000, latencyHint: 'interactive'});
+  const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/listen');
+  socket.binaryType = 'arraybuffer';
+  let playAt = 0, timestamp = 0, problem = 'No sound. Retry';
+  const decoder = new AudioDecoder({
+    output(data) {
+      const buffer = context.createBuffer(1, data.numberOfFrames, data.sampleRate);
+      data.copyTo(buffer.getChannelData(0), {planeIndex: 0, format: 'f32-planar'});
+      data.close();
+      const now = context.currentTime;
+      if (playAt > now + 0.6) return;  // too far behind live: skip ahead
+      if (playAt < now + 0.02) playAt = now + 0.15;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(current.output);
+      source.start(playAt);
+      playAt += buffer.duration;
+    },
+    error() { if (sound === current) stopSound(problem); },
+  });
+  const current = sound = {context, socket, decoder, output: context.createGain()};
+  current.output.connect(context.destination);
+  decoder.configure({codec: 'opus', sampleRate: 48000, numberOfChannels: 1});
+  context.resume();
+  listen.textContent = 'Connecting…';
+  listen.setAttribute('aria-pressed', 'true');
+  socket.onmessage = event => {
+    if (sound !== current) return;
+    if (typeof event.data === 'string') { problem = JSON.parse(event.data).error; return; }
+    listen.textContent = 'Listening';
+    decoder.decode(new EncodedAudioChunk({type: 'key', timestamp, data: event.data}));
+    timestamp += 20000;
+  };
+  socket.onclose = () => { if (sound === current) stopSound(problem); };
+};
+
+toggle.onclick = () => {
+  wanted = !wanted;
+  toggle.textContent = wanted ? 'Stop' : 'Start';
+  if (wanted) start(); else { stop(); stopSound(); show('Camera off'); }
+};
+document.querySelector('#save').onclick = () => {
+  if (img.hidden || !url) return;
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `camera-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+  link.click();
+};
+document.querySelector('#events').onclick = () => location.href = '/events';
+document.querySelector('#logout').onclick = async () => {
+  stop();
+  stopSound();
+  await fetch('/logout', {method: 'POST'});
+  location.replace('/login');
+};
+document.onvisibilitychange = () => { if (document.hidden) { stop(); stopSound(); } else start(); };
+addEventListener('pagehide', () => { stop(); stopSound(); });
+addEventListener('pageshow', event => { if (event.persisted) start(); });
+start();
+</script>
+</html>
