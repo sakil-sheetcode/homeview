@@ -1,7 +1,8 @@
-"""Live listening. The microphone is open only while someone listens; nothing is saved."""
+"""Shared microphone for live listening and motion clips. Open only while one needs it."""
 import asyncio
 import logging
 import threading
+import time
 
 import av
 from av.device import enumerate_input_devices
@@ -20,27 +21,41 @@ def find_microphone(wanted):
 
 
 class Microphone:
-    """Shares one capture thread between all listeners, as 20 ms Opus packets."""
+    """Shares one capture thread: 20 ms Opus packets for listeners, raw sound for clips."""
 
     def __init__(self, config):
         self.wanted = config["microphone"]
         self.lock = threading.Lock()
         self.listeners = {}
+        self.taps = set()
         self.running = False
+
+    def _start(self):
+        if not self.running:
+            self.running = True
+            threading.Thread(target=self._run, daemon=True).start()
 
     def add(self):
         """Call from the event loop. The queue yields packets, or an error string at the end."""
         packets = asyncio.Queue()
         with self.lock:
             self.listeners[packets] = asyncio.get_running_loop()
-            if not self.running:
-                self.running = True
-                threading.Thread(target=self._run, daemon=True).start()
+            self._start()
         return packets
 
     def remove(self, packets):
         with self.lock:
             self.listeners.pop(packets, None)
+
+    def tap(self, callback):
+        """Call callback(time, 48 kHz mono samples) from the capture thread; (time, None) on a fault."""
+        with self.lock:
+            self.taps.add(callback)
+            self._start()
+
+    def untap(self, callback):
+        with self.lock:
+            self.taps.discard(callback)
 
     @staticmethod
     def _put(packets, item):
@@ -73,14 +88,21 @@ class Microphone:
             encoder.bit_rate = 32000
             for frame in source.decode(audio=0):
                 with self.lock:
-                    if not self.listeners:
+                    taps, listening = list(self.taps), bool(self.listeners)
+                    if not listening and not taps:
                         self.running = False
                         finished = True
                         return
                 frame.pts = None
-                for piece in resampler.resample(frame):
-                    for packet in encoder.encode(piece):
-                        self._send(bytes(packet))
+                now = time.monotonic()
+                pieces = resampler.resample(frame)
+                for number, piece in enumerate(pieces):
+                    samples = piece.to_ndarray().ravel()
+                    for tap in taps:
+                        tap(now - 0.02 * (len(pieces) - number), samples)
+                    if listening:
+                        for packet in encoder.encode(piece):
+                            self._send(bytes(packet))
         except Exception as exc:
             log.exception("Microphone error")
             error = str(exc) if isinstance(exc, RuntimeError) else "Could not use the microphone."
@@ -92,8 +114,11 @@ class Microphone:
                 if not finished:  # ended by a fault, not because everyone left
                     self.running = False
                     failed, self.listeners = self.listeners, {}
+                    broken, self.taps = self.taps, set()
                 else:
-                    failed = {}
+                    failed, broken = {}, ()
+            for tap in broken:
+                tap(time.monotonic(), None)
             for packets, loop in failed.items():
                 try:
                     loop.call_soon_threadsafe(self._put, packets, error)

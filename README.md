@@ -13,8 +13,9 @@ on your phone from anywhere, without exposing the camera to the public internet.
 
 - Live video in three qualities, from 360p at 5 fps to 1080p at 15 fps
 - Pinch, double-tap and drag zoom, up to 6x
-- Live listening with Opus audio, never saved
-- Motion detection with H.264 clips and text-only phone alerts
+- Live listening with Opus audio
+- Motion detection with H.264 clips, optional AAC sound and text-only phone alerts
+- Motion schedule by time and day, including overnight
 - Starts with Windows, before anyone signs in
 
 ## How it works
@@ -30,7 +31,9 @@ on your phone from anywhere, without exposing the camera to the public internet.
 ## Privacy and security
 
 - The camera is on only while someone watches or motion detection is on. The
-  microphone is on only while someone listens.
+  microphone is on only while someone listens, or while motion detection runs with
+  **Record sound** turned on (it is off by default).
+- Live listening is never saved. Clips stay on the PC and old ones are deleted.
 - Passwords are hashed with scrypt, and repeated wrong guesses are locked out.
 - At boot it runs as the restricted Local Service account, without admin rights.
 - Alerts contain only a short message and the time, never pictures.
@@ -74,8 +77,8 @@ sharper when zoomed but uses far more data. Motion clips are always full size.
 ## Listening
 
 Tap **Listen** on the live page to hear the camera's microphone, and tap again to
-stop. It is off each time you open the page and stops when you leave it. Sound is
-live only: it is never saved, and motion clips are silent. It uses about 15 MB per
+stop. It is off each time you open the page and stops when you leave it. Live
+listening is never saved. It uses about 15 MB per
 hour. To choose another microphone, set `microphone` in `config.json` to part of
 its name. Anyone who may be heard should know about it and agree.
 
@@ -89,6 +92,14 @@ Zoom is digital: it enlarges the picture and doesn't change recordings or saved 
 Tap **Motion** on the live page. Detection starts 30 seconds after you turn it on,
 keeps the camera on, and stays on after a restart. Each event saves a photo and a
 clip in `data\media`. Clips are deleted after 14 days or past 5 GB, oldest first.
+
+Choose **Scheduled** to run it only between set times on chosen days, using the PC's
+clock. A period such as 22:00 to 06:00 ends the next day.
+
+Turn on **Record sound** to add sound to clips. The microphone then stays on while
+motion detection runs, so a clip can include the seconds before the movement; sound
+is saved only in clips. Recording conversations without consent is illegal in many
+places, so tell everyone who may be heard.
 
 Alerts use the free ntfy app: turn on alerts, then subscribe in the app to the topic
 shown. Only the text and time go through ntfy.sh, never pictures. Anyone who knows

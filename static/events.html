@@ -10,6 +10,10 @@ a{color:#9ecbff}h1{font-size:24px;margin:16px 0 4px}h2{font-size:18px;margin:28p
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #30363c}
 input[type=checkbox]{width:26px;height:26px}
 select,button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid #555;background:#1b1f23;color:#eee}
+input[type=time]{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #555;background:#1b1f23;color:#eee;color-scheme:dark}
+#days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:12px 0;border-bottom:1px solid #30363c}
+#days button{padding:10px 0;font-size:14px}
+#days button[aria-pressed=true]{background:#e8eaed;color:#101214;font-weight:600}
 code{user-select:all;word-break:break-all;color:#fff}
 p{color:#b8bec5;margin:8px 0}
 [hidden]{display:none!important}
@@ -18,9 +22,18 @@ article{margin-bottom:22px}video,article img{width:100%;border-radius:8px;backgr
 <a href="/">Back to live video</a>
 <h1>Motion</h1>
 <p id="state" role="status">Loading…</p>
-<label class="row">Detect and record motion <input type="checkbox" id="motion"></label>
+<p id="problem" role="alert" style="color:#ff9b8f" hidden>Could not save that change. Check the connection and try again.</p>
+<label class="row">Detect and record motion
+  <select id="mode"><option value="off">Off</option><option value="on">On</option><option value="schedule">Scheduled</option></select></label>
+<section id="schedule" hidden>
+  <label class="row">From <input type="time" id="start" required></label>
+  <label class="row">Until <input type="time" id="end" required></label>
+  <div id="days" role="group" aria-label="Start days"></div>
+  <p id="overnight" hidden>Ends the next day. The days are when it starts.</p>
+</section>
 <label class="row">Sensitivity
   <select id="sensitivity"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label class="row">Record sound <input type="checkbox" id="sound"></label>
 <label class="row">Phone alerts <input type="checkbox" id="alerts"></label>
 <section id="alertHelp" hidden>
   <p>Install the free <b>ntfy</b> app, tap +, and subscribe to this topic. Keep it private.</p>
@@ -33,7 +46,9 @@ article{margin-bottom:22px}video,article img{width:100%;border-radius:8px;backgr
 <script>
 const $ = id => document.getElementById(id);
 const labels = {off: 'Off. The camera is on only while you watch.', starting: 'Starting…', watching: 'Watching for motion. The camera is on.',
-  recording: 'Motion detected. Recording now.', error: 'Camera problem. Trying again every 15 seconds.'};
+  recording: 'Motion detected. Recording now.', waiting: 'Scheduled.', error: 'Camera problem. Trying again every 15 seconds.'};
+const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+let days = [];
 let items = [], shown = 0, known = '';
 
 async function api(path, options) {
@@ -43,15 +58,42 @@ async function api(path, options) {
   return response.json();
 }
 function render(s) {
-  $('motion').checked = s.motion; $('alerts').checked = s.alerts; $('sensitivity').value = s.sensitivity;
+  $('mode').value = s.mode; $('schedule').hidden = s.mode !== 'schedule';
+  for (const id of ['start', 'end']) if (document.activeElement !== $(id)) $(id).value = s[id];
+  days = s.days; $('overnight').hidden = s.start < s.end;
+  [...$('days').children].forEach((b, n) => b.setAttribute('aria-pressed', days.includes(n)));
+  if (s.next_start) labels.waiting = 'Scheduled. Next start: ' + new Date(s.next_start).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}) + '.';
+  $('alerts').checked = s.alerts; $('sound').checked = s.sound; $('sensitivity').value = s.sensitivity;
   $('alertHelp').hidden = !s.alerts; $('topic').textContent = s.topic;
-  $('state').textContent = (s.starts_in ? `Starts in ${s.starts_in} seconds.` : labels[s.status]) + (s.alerts && s.alert_error ? ' ' + s.alert_error : '');
+  $('state').textContent = (s.starts_in ? `Starts in ${s.starts_in} seconds.` : labels[s.status]) + (s.sound && ['watching', 'recording'].includes(s.status) ? ' The microphone is on.' : '') + (s.alerts && s.alert_error ? ' ' + s.alert_error : '');
 }
-async function change(key, value) {
-  try { render(await api('/settings', {method: 'POST', body: JSON.stringify({[key]: value})})); }
-  catch { $('state').textContent = 'Could not save. Check the connection.'; }
+// Changes are saved one at a time, and each is tried three times.
+let queue = Promise.resolve(), pending = 0, changes = 0;
+function change(key, value) {
+  pending++; changes++;
+  queue = queue.then(async () => {
+    let saved = null;
+    for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+      if (attempt) await new Promise(done => setTimeout(done, 700));
+      try { saved = await api('/settings', {method: 'POST', body: JSON.stringify({[key]: value})}); } catch {}
+    }
+    pending--;
+    $('problem').hidden = !!saved;
+    if (saved && !pending) render(saved);
+  });
 }
-$('motion').onchange = e => change('motion', e.target.checked);
+$('mode').onchange = e => change('mode', e.target.value);
+for (const id of ['start', 'end']) $(id).onchange = e => { if (e.target.value) change(id, e.target.value); };
+dayNames.forEach((name, n) => {
+  const button = document.createElement('button');
+  button.textContent = name;
+  button.onclick = () => {
+    const next = days.includes(n) ? days.filter(d => d !== n) : [...days, n].sort();
+    if (next.length) { days = next; button.setAttribute('aria-pressed', next.includes(n)); change('days', next); } else $('state').textContent = 'Choose at least one day, or set it to Off.';
+  };
+  $('days').append(button);
+});
+$('sound').onchange = e => change('sound', e.target.checked);
 $('alerts').onchange = e => change('alerts', e.target.checked);
 $('sensitivity').onchange = e => change('sensitivity', e.target.value);
 $('test').onclick = async () => {
@@ -85,7 +127,8 @@ $('more').onclick = more;
 async function refresh() {
   if (document.hidden) return;
   try {
-    render(await api('/settings'));
+    const before = changes, latestSettings = await api('/settings');
+    if (!pending && before === changes) render(latestSettings);  // never undo a change being saved
     const latest = await api('/recordings'), key = JSON.stringify(latest);
     const playing = [...document.querySelectorAll('video')].some(v => !v.paused || v.currentTime);
     if (key !== known && !playing) {

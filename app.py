@@ -364,7 +364,7 @@ def create_app(config):
     app["config"] = config
     app["camera"] = Camera(config)
     app["microphone"] = Microphone(config)
-    app["guard"] = Guard(app["camera"], config, CONFIG_PATH.parent / "data")
+    app["guard"] = Guard(app["camera"], config, CONFIG_PATH.parent / "data", app["microphone"])
     app["guard"].start()
     app["login_state"] = {"failures": 0, "locked_until": 0.0, "lock": asyncio.Lock()}
     app.add_routes([
